@@ -1,0 +1,24 @@
+{
+  "name": "codex-cli-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local stdio MCP server for delegating tasks to the official Codex CLI",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "smoke": "npm run build && node test/smoke.mjs",
+    "monitor:build": "powershell.exe -NoProfile -File ./monitor/build.ps1",
+    "monitor:test": "powershell.exe -NoProfile -File ./monitor/build.ps1 -Test -SkipDeploy"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "6.0.3"
+  }
+}

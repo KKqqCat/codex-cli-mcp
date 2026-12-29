@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.codex-mcp-logs/
+*.log
+.env
+monitor/build/
+monitor/release/
+.env.*
+!.env.example
+monitor/settings-preview.png

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "codex-cli-mcp": {
+      "command": "node",
+      "args": [
+        "C:/Projects/codex-cli-mcp/dist/index.js"
+      ],
+      "env": {
+        "CODEX_TASK_TIMEOUT_SECONDS": "0"
+      }
+    }
+  }
+}

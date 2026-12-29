@@ -1,0 +1,22 @@
+#include <windows.h>
+1 ICON "@CMAKE_CURRENT_BINARY_DIR@/monitor.ico"
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Codex Monitor"
+      VALUE "ProductName", "Codex Monitor"
+      VALUE "FileVersion", "1.0.0"
+      VALUE "OriginalFilename", "CodexMonitor.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
