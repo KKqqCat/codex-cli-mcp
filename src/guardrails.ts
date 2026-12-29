@@ -31,24 +31,27 @@ export class Guardrails {
     }
     if (this.starts.length >= this.config.maxStarts) {
       throw new TaskError("RATE_LIMIT", "Hourly start limit reached", true,
-        (this.starts[0]! + HOUR - now) / 1000);
+        (this.starts[this.starts.length - this.config.maxStarts]! + HOUR - now) / 1000);
     }
     this.active++;
     this.starts.push(now);
   }
 
   leave(outcome: "failed" | "completed" | "cancelled") {
+    const now = this.time();
+    this.expire(now);
     this.active--;
     if (outcome === "cancelled" || this.openUntil) return;
     this.failures = outcome === "completed" ? 0 : this.failures + 1;
-    if (this.failures >= this.config.threshold) this.openUntil = this.time() + this.config.cooldown * 1000;
+    if (this.failures >= this.config.threshold) this.openUntil = now + this.config.cooldown * 1000;
   }
 
   snapshot() {
     const now = this.time();
     this.expire(now);
     return {
-      available_slots: this.config.maxConcurrency - this.active,
+      active_count: this.active,
+      available_slots: Math.max(0, this.config.maxConcurrency - this.active),
       max_concurrency: this.config.maxConcurrency,
       starts_last_hour: this.starts.length,
       max_starts_per_hour: this.config.maxStarts,

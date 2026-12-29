@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { CliCapabilities } from "./capabilities.js";
+import { detectClientName } from "./clientName.js";
 import { runCodex } from "./codexRunner.js";
 import { checkCwd, type Config } from "./config.js";
 import { failure, TaskError, type Failure } from "./errors.js";
 import { clip, EventParser } from "./eventParser.js";
 import { afterRun, beforeRun, type Metadata } from "./git.js";
 import { Guardrails } from "./guardrails.js";
-import { createLog, markFinished } from "./logs.js";
+import { LiveLimits } from "./limits.js";
+import { createLog, markFinished, writeTaskRecord } from "./logs.js";
 import type { Program } from "./program.js";
 import { buildArgs, parseRequest, type Job } from "./requests.js";
 
@@ -36,7 +38,7 @@ class Task {
   stopping?: "timeout" | "cancelled";
   finishing = false;
 
-  constructor(readonly id: string, job: Job, config: Config) {
+  constructor(readonly id: string, job: Job, config: Config, private readonly clientName: string) {
     this.tool = job.name;
     this.cwd = job.cwd;
     this.ephemeral = job.name === "codex_exec" && job.ephemeral;
@@ -78,7 +80,6 @@ class Task {
 
   finish(status: Status) {
     this.status = status;
-    this.elapsed = Math.round(performance.now() - this.started);
     for (const wake of this.waiters) wake();
   }
 
@@ -99,31 +100,41 @@ class Task {
     };
   }
 
-  // Only the local monitor receives this bounded preview. Log contents stay on disk.
+  // The local monitor and the task's on-disk record share this bounded preview.
   monitorInfo() {
     return {
-      ...this.summary(), title: this.title, started_at: this.startedAt, cwd: this.cwd,
+      ...this.summary(), client_name: this.clientName, title: this.title, started_at: this.startedAt, cwd: this.cwd,
       ephemeral: this.ephemeral, requested: this.requested, log_path: this.log, stats: { ...this.parser.stats },
       worktree_path: this.metadata.worktree_path, error_code: this.error?.code,
-      stopping: Boolean(this.stopping), finishing: this.finishing && this.status === "running",
+      stopping: Boolean(this.stopping) && this.status === "running", finishing: this.finishing && this.status === "running",
     };
   }
 }
 
 export class TaskManager {
   private readonly guard: Guardrails;
+  private readonly limits: LiveLimits;
   private readonly running = new Map<string, Task>();
   private readonly history = new Map<string, Task>();
+  private clientName: string;
   private closing = false;
 
   constructor(readonly config: Config, private readonly program: Program,
-    private readonly capabilities?: CliCapabilities | Promise<CliCapabilities>) {
+    private readonly capabilities?: CliCapabilities | Promise<CliCapabilities>, limitsDirectory?: string) {
+    this.clientName = config.clientName;
+    this.limits = new LiveLimits(config, limitsDirectory);
     this.guard = new Guardrails(config);
+  }
+
+  setClientInfo(info?: { name: string; title?: string }) {
+    this.clientName = this.config.clientName || detectClientName(info);
   }
 
   monitorSnapshot() {
     return {
       ...this.guard.snapshot(),
+      client_name: this.clientName,
+      limits: this.limits.snapshot(),
       tasks: [...this.running.values(), ...this.history.values()].map(t => t.monitorInfo()),
     };
   }
@@ -147,6 +158,7 @@ export class TaskManager {
         await task.done;
         return task.result();
       }
+      const clientName = this.clientName;
       const cli = this.capabilities instanceof Promise ? await this.capabilities : this.capabilities;
       if (signal?.aborted) return { status: "cancelled" };
       if (this.closing) throw new TaskError("SHUTTING_DOWN", "Server is closing");
@@ -164,7 +176,7 @@ export class TaskManager {
       this.guard.enter();
       let task: Task;
       try {
-        task = new Task(id, job, this.config);
+        task = new Task(id, job, this.config, clientName);
       } catch {
         this.guard.leave("failed");
         throw new TaskError("LOG_ERROR", "Cannot create the task log directory");
@@ -227,6 +239,10 @@ export class TaskManager {
     } catch {
       task.metadata.metadata_warning = "Git metadata unavailable";
     }
+    // Keep the task in its finishing state until the final record is published.
+    task.elapsed = Math.round(performance.now() - task.started);
+    await writeTaskRecord(task.log, { ...task.monitorInfo(), status: outcome, finishing: false, stopping: false })
+      .catch(() => console.error("Could not write task record", task.id));
     await markFinished(task.log).catch(() => console.error("Could not mark completed log", task.id));
     // Retain only bounded result data, not prompts, raw streams or intermediate messages.
     task.parser.final = "";
@@ -240,6 +256,7 @@ export class TaskManager {
 
   stopAll() {
     this.closing = true;
+    this.limits.close();
     for (const task of this.running.values()) task.stop("cancelled");
   }
 

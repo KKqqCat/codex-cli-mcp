@@ -27,10 +27,7 @@ TokenUsage TokenUsage::withFallback(const TokenUsage &other) const {
             total<0 ? other.total : total};
 }
 
-namespace {
-QString display(const QString &value) { return value.isEmpty() ? "未报告" : value; }
-
-TurnSettings parseTurn(const QJsonObject &p) {
+TurnSettings TurnSettings::fromJson(const QJsonObject &p) {
     TurnSettings s;
     const auto policy=p["sandbox_policy"].toObject();
     const auto profile=p["permission_profile"].toObject();
@@ -45,14 +42,17 @@ TurnSettings parseTurn(const QJsonObject &p) {
     return s;
 }
 
+namespace {
+QString display(const QString &value) { return value.isEmpty() ? "未报告" : value; }
+
 // Old MCP processes only reported input and output. Restrict the fallback to
 // the final usage event in this task's own stdout, including ephemeral runs.
 TokenUsage completedUsage(const Task &task) {
     const QFileInfo dir(task.log);
-    if (task.log.size()<=3 || !task.log.at(0).isLetter() || task.log.mid(1,2)!=":/" ||
+    if (!isLocalPath(task.log) ||
         dir.fileName()!=task.id || dir.isSymLink() || dir.isJunction() || !dir.isDir()) return {};
     QFile file(task.log+"/stdout.jsonl");
-    if (QFileInfo(file).isSymLink() || !file.open(QIODevice::ReadOnly)) return {};
+    if (!isLocalPath(file.fileName()) || !file.open(QIODevice::ReadOnly)) return {};
     constexpr qint64 tail=128*1024;
     const qint64 start=qMax<qint64>(0,file.size()-tail);
     if (!file.seek(start)) return {};
@@ -70,6 +70,7 @@ TokenUsage completedUsage(const Task &task) {
 // then the actual turn and thread IDs. Never use the thread-wide counters.
 void findTurn(QFile &file,Task &task) {
     auto &cursor=task.cursor;
+    if (cursor.ambiguous) return;
     const auto limit=file.size();
     if (cursor.offset>limit) {
         cursor.offset=0;
@@ -104,15 +105,28 @@ void findTurn(QFile &file,Task &task) {
             break;
         }
         const auto p=obj["payload"].toObject();
-        if (obj["type"].toString()=="turn_context" && (!task.settings.observed || cursor.turnId.isEmpty())) {
-            task.settings=parseTurn(p);
-            cursor.turnId=p["turn_id"].toString();
+        if ((p.contains("thread_id") && p["thread_id"].toString()!=task.session) ||
+            (p.contains("session_id") && p["session_id"].toString()!=task.session)) continue;
+        if (obj["type"].toString()=="turn_context") {
+            const auto id=p["turn_id"].toString();
+            if (id.isEmpty() || id.size()>128) {
+                if (cursor.turnId.isEmpty()) task.settings=TurnSettings::fromJson(p);
+                continue;
+            }
+            if (!cursor.turnId.isEmpty() && cursor.turnId!=id) {
+                // Two clients can independently resume the same session.
+                // An overlapping time window cannot identify either turn.
+                cursor.ambiguous=true;
+                cursor.usage={};
+                task.settings={};
+                break;
+            }
+            task.settings=TurnSettings::fromJson(p);
+            cursor.turnId=id;
             if (!task.inheritsHistory() && task.reported.withFallback(cursor.completed).complete()) break;
         }
         if (obj["type"].toString()!="token_usage_record" || cursor.turnId.isEmpty() ||
             p["turn_id"].toString()!=cursor.turnId) continue;
-        if ((p.contains("thread_id") && p["thread_id"].toString()!=task.session) ||
-            (p.contains("session_id") && p["session_id"].toString()!=task.session)) continue;
         const auto usage=TokenUsage::fromJson(p["turn_token_usage"].toObject());
         if (usage.total>=0) cursor.usage=usage; // Cumulative for this turn, not a delta.
     }
@@ -166,8 +180,10 @@ static void updateFromDisk(Task &task,const QString &home) {
         addDate((task.session.left(8)+task.session.mid(9,4)).toLongLong(nullptr,16));
     for (const auto &day : dates) {
         const QDir dir(home+"/sessions/"+day);
+        if (!isLocalPath(dir.path())) continue;
         const auto matches=dir.entryInfoList({"rollout-*-"+task.session+".jsonl"}, QDir::Files|QDir::NoSymLinks);
         for (const auto &match:matches) {
+            if (!isLocalPath(match.absoluteFilePath())) continue;
             QFile file(match.absoluteFilePath());
             if (!file.open(QIODevice::ReadOnly)) continue;
             findTurn(file,task);
@@ -193,7 +209,7 @@ void Hub::loadSettings(Task &task) {
     if (task.nextLookup>now || loading.contains(task.id)) return;
     const bool active=task.state=="running";
     const bool readStdout=!task.inheritsHistory() && !active && !task.cursor.stdoutChecked && !task.reported.complete();
-    const bool readSession=!task.sessionUrl().isEmpty() && (active || task.cursor.more ||
+    const bool readSession=!task.cursor.ambiguous && !task.sessionUrl().isEmpty() && (active || task.cursor.more ||
         (task.attempts<4 && (!task.settings.observed || !task.tokens.complete() || !task.attempts)));
     if (!readStdout && !readSession) return;
     if (!task.cursor.more) ++task.attempts;
@@ -208,9 +224,10 @@ void Hub::loadSettings(Task &task) {
             auto &list=it==live.end() ? recent : it->tasks;
             for (auto &t:list) {
                 if (t.id==task.id && t.session==task.session && t.started==task.started) {
+                    const bool changedMatch=t.cursor.ambiguous!=task.cursor.ambiguous;
                     t.cursor=task.cursor;
                     const auto usage=t.localTokens();
-                    const bool refresh=t.settings!=task.settings || t.tokens!=usage;
+                    const bool refresh=changedMatch || t.settings!=task.settings || t.tokens!=usage;
                     t.settings=task.settings;
                     t.tokens=usage;
                     if (t.cursor.more) t.nextLookup=0;

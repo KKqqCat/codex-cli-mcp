@@ -2,6 +2,10 @@
 #include "art.h"
 #include "details.h"
 #include "quota.h"
+#include "limits.h"
+#include "archive.h"
+#include "historypage.h"
+#include "usage.h"
 #include <algorithm>
 
 static QWidget *gap(int width) {
@@ -51,7 +55,7 @@ public:
     bool instance = false;
     Navigation(QString name, QString icon, bool isInstance = false) : glyph(icon), instance(isInstance) {
         setText(name);
-        setFixedHeight(instance ? 36 : 42);
+        setFixedHeight(icon=="dot" ? 49 : instance ? 34 : 38);
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
         setCursor(Qt::PointingHandCursor);
         setCheckable(true);
@@ -76,12 +80,22 @@ protected:
             p.setPen(Qt::NoPen);
             p.drawEllipse(QPoint(22,c),4,4);
         } else Art::icon(glyph,ink,18).paint(&p,13,c-9,18,18);
-        p.setFont(Art::font(instance ? 13 : 14,selected ? QFont::DemiBold : QFont::Medium));
-        p.setPen(QColor(selected ? "#e4fffa" : "#d1dce8"));
-        p.drawText(QRect(43,0,width()-87,height()),Qt::AlignVCenter,text());
         p.setFont(Art::font(12,QFont::DemiBold));
         int w = qMax(24,p.fontMetrics().horizontalAdvance(badge) + 12);
-        if (!instance) {
+        p.setPen(QColor(selected ? "#e4fffa" : "#d1dce8"));
+        if (glyph=="dot" || glyph=="cooldown") {
+            const int space=width()-47-w;
+            p.setFont(Art::font(13,QFont::DemiBold));
+            p.drawText(35,c-2,elided(text().section('\n',0,0),space,p.font()));
+            p.setPen(QColor(selected ? "#92d8cf" : "#9bb1c7"));
+            p.setFont(Art::font(12));
+            p.drawText(35,c+15,text().section('\n',1,1));
+        } else {
+            p.setFont(Art::font(instance ? 13 : 14,selected ? QFont::DemiBold : QFont::Medium));
+            p.drawText(QRect(43,0,width()-87,height()),Qt::AlignVCenter,text());
+        }
+        p.setFont(Art::font(12,QFont::DemiBold));
+        if (!instance && !badge.isEmpty()) {
             p.setBrush(selected ? QColor("#235b59") : QColor("#26394c"));
             p.setPen(Qt::NoPen);
             p.drawRoundedRect(QRectF(width()-12-w,c-10,w,20),6,6);
@@ -197,9 +211,12 @@ public:
         p.drawText(x,center-14,elided(task.title,width()-x-11,p.font()));
         p.setFont(Art::font(12));
         p.setPen(QColor("#718599"));
-        const auto tail = QString("  ·  %1  ·  PID %2").arg(task.toolName()).arg(task.pid);
-        const auto name = elided(task.project(),width()-x-11-p.fontMetrics().horizontalAdvance(tail),p.font());
-        p.drawText(x,center+5,name+tail);
+        const QString separator=width()-x<300 ? " · " : "  ·  ";
+        const auto tail=separator+task.toolName()+separator+"PID "+QString::number(task.pid);
+        const int available=width()-x-11-p.fontMetrics().horizontalAdvance(tail);
+        const auto caller=elided(clientLabel(task.clientName),qMax(38,available-54),p.font());
+        const auto name=elided(task.project(),available-p.fontMetrics().horizontalAdvance(caller+separator),p.font());
+        p.drawText(x,center+5,(name.isEmpty()?QString():name+separator)+caller+tail);
         const auto &s=task.settings;
         p.setFont(Art::font(12,QFont::Medium));
         const QString effort=s.effort.isEmpty() ? "—" : s.effort;
@@ -286,12 +303,14 @@ public:
                      t.state=="completed"?"— 表示未报告":"仅统计目前已记录的用量"));
         }
         if (!item.id.isEmpty() && item.state == t.state && item.session == t.session &&
+            item.clientName==t.clientName && item.pid==t.pid &&
             item.stopping == t.stopping && item.finishing == t.finishing && item.settings==t.settings) { item=t; return; }
         item=t;
         name->task=t;
         name->setAccessibleName(t.title);
-        name->setAccessibleDescription(t.settings.description());
+        name->setAccessibleDescription(clientLabel(t.clientName,t.pid)+"  "+t.settings.description());
         name->setToolTip(Qt::convertFromPlainText(t.title+"\n"+QDir::toNativeSeparators(t.cwd)+"\n"+
+            clientLabel(t.clientName,t.pid)+"\n"+
             QDateTime::fromMSecsSinceEpoch(t.started).toString("yyyy-MM-dd HH:mm:ss")+"\n\n"+t.settings.description()));
         name->update();
         bool active=t.state=="running", good=t.state=="completed", bad=t.state=="failed";
@@ -320,8 +339,8 @@ QWidget *Panel::side() {
     auto *bar = new Sidebar;
     bar->setFixedWidth(206);
     auto *left = new QVBoxLayout(bar);
-    left->setContentsMargins(14,27,14,22);
-    left->setSpacing(5);
+    left->setContentsMargins(14,22,14,16);
+    left->setSpacing(3);
     auto *brand = new QHBoxLayout;
     brand->setSpacing(11);
     brand->setContentsMargins(10,0,0,0);
@@ -330,15 +349,15 @@ QWidget *Panel::side() {
     brand->addWidget(logo);
     auto *wordmark = new QVBoxLayout;
     wordmark->setSpacing(0);
-    auto *app = Art::label("Codex",20,"#ffffff",QFont::Bold);
-    auto *subtitle = Art::label("MONITOR",10,"#8faec3",QFont::DemiBold);
+    auto *app = Art::label("Codex CLI",20,"#ffffff",QFont::Bold);
+    auto *subtitle = Art::label("MCP CONSOLE",10,"#8faec3",QFont::DemiBold);
     auto f=subtitle->font(); f.setLetterSpacing(QFont::AbsoluteSpacing,2.0); subtitle->setFont(f);
     wordmark->addWidget(app);
     wordmark->addWidget(subtitle);
     brand->addLayout(wordmark);
     brand->addStretch();
     left->addLayout(brand);
-    left->addSpacing(30);
+    left->addSpacing(14);
     auto *section=Art::label("任务视图",12,"#829bb2",QFont::Medium);
     section->setContentsMargins(12,0,0,6);
     left->addWidget(section);
@@ -349,16 +368,26 @@ QWidget *Panel::side() {
         left->addWidget(nav);
         connect(nav,&QAbstractButton::clicked,this,[=,this]{
             filter=id;
+            pages->setCurrentIndex(0);
             listArea->verticalScrollBar()->setValue(0);
             updatePanel();
         });
     }
-    left->addSpacing(15);
+    left->addSpacing(6);
     auto *rule=new QFrame;
     rule->setStyleSheet("background:#2b3b4e;");
     rule->setFixedHeight(1);
     left->addWidget(rule);
-    left->addSpacing(13);
+    left->addSpacing(4);
+    historyNav=new Navigation("历史记录","history");
+    historyNav->setObjectName("nav-history");
+    usageNav=new Navigation("用量统计","chart");
+    usageNav->setObjectName("nav-usage");
+    left->addWidget(historyNav);
+    left->addWidget(usageNav);
+    connect(historyNav,&QAbstractButton::clicked,this,[this]{showPage("history");});
+    connect(usageNav,&QAbstractButton::clicked,this,[this]{showPage("usage");});
+    left->addSpacing(9);
     auto *head = new QHBoxLayout;
     head->setContentsMargins(12,0,17,4);
     head->addWidget(Art::label("MCP 实例",12,"#829bb2",QFont::Medium));
@@ -369,7 +398,7 @@ QWidget *Panel::side() {
     auto *all = new Navigation("全部实例","stack",true);
     all->setObjectName("source-all");
     left->addWidget(all);
-    connect(all,&QAbstractButton::clicked,this,[this]{source.clear(); updatePanel();});
+    connect(all,&QAbstractButton::clicked,this,[this]{source.clear(); pages->setCurrentIndex(0); updatePanel();});
     sources.insert("",all);
     auto *sourceArea = new QScrollArea;
     sourceArea->setWidgetResizable(true);
@@ -381,6 +410,12 @@ QWidget *Panel::side() {
     sourceList->setSpacing(1);
     sourceArea->setWidget(items);
     left->addWidget(sourceArea,1);
+    configNav = new Navigation("运行配置","sliders");
+    configNav->setObjectName("nav-limits");
+    configNav->setToolTip("调整并发与任务限制  (Ctrl+,)");
+    left->addWidget(configNav);
+    connect(configNav,&QAbstractButton::clicked,this,[this]{showPage("settings");});
+    connect(new QShortcut(QKeySequence("Ctrl+,"),this),&QShortcut::activated,this,[this]{showPage("settings");});
     liveLabel = Art::label("",12,"#82d9c8",QFont::Medium);
     liveLabel->setContentsMargins(13,4,0,0);
     left->addWidget(liveLabel);
@@ -404,8 +439,11 @@ QWidget *Panel::body() {
     search->setClearButtonEnabled(true);
     search->addAction(Art::icon("search","#8799aa",17),QLineEdit::LeadingPosition);
     search->setFixedSize(242,37);
-    search->setToolTip("搜索任务、项目、ID、模型、Effort 或权限  (Ctrl+K)");
+    search->setToolTip("搜索任务、项目、来源、PID、ID、模型、Effort 或权限  (Ctrl+K)");
     connect(new QShortcut(QKeySequence("Ctrl+K"),this),&QShortcut::activated,this,[this]{
+        if (pages->currentWidget()==historyPage) { historyPage->focusSearch(); return; }
+        pages->setCurrentIndex(0);
+        updatePanel();
         search->setFocus(); search->selectAll();
     });
     connect(search,&QLineEdit::textChanged,this,[this]{updatePanel();});
@@ -507,7 +545,7 @@ QWidget *Panel::body() {
 }
 
 Panel::Panel(Hub &sourceHub) : hub(sourceHub),filter("all") {
-    setWindowTitle("Codex Monitor");
+    setWindowTitle("Codex CLI MCP Console");
     setMinimumSize(960,612);
     resize(1190,844);
     auto rect = screen()->availableGeometry();
@@ -520,7 +558,28 @@ Panel::Panel(Hub &sourceHub) : hub(sourceHub),filter("all") {
     row->setContentsMargins(0,0,0,0);
     row->setSpacing(0);
     row->addWidget(side());
-    row->addWidget(body(),1);
+    pages = new QStackedWidget;
+    pages->addWidget(body());
+    limitsPage = new LimitsPage(hub);
+    pages->addWidget(limitsPage);
+    historyPage=new HistoryPage;
+    usagePage=new UsagePage(hub.configDirectory());
+    pages->addWidget(historyPage);
+    pages->addWidget(usagePage);
+    archive=new HistoryArchive(hub,this);
+    connect(historyPage,&HistoryPage::logs,this,&Panel::logs);
+    connect(historyPage,&HistoryPage::openSession,this,&Panel::openSession);
+    connect(archive,&HistoryArchive::changed,this,[this]{
+        historyNav->display(pages->currentWidget()==historyPage,QString::number(archive->tasks().size()));
+        historyPage->setTasks(archive->tasks());
+        usagePage->setTasks(archive->tasks());
+    });
+    connect(archive,&HistoryArchive::warning,this,&Panel::showMessage);
+    connect(usagePage,&UsagePage::refreshRequested,archive,&HistoryArchive::refresh);
+    row->addWidget(pages,1);
+    connect(limitsPage,&LimitsPage::draftChanged,this,[this]{
+        configNav->display(pages->currentWidget()==limitsPage,limitsPage->dirty() ? "•" : "");
+    });
     toast = Art::label("",13,"#ffffff",QFont::Medium);
     toast->setParent(canvas);
     toast->hide();
@@ -528,7 +587,10 @@ Panel::Panel(Hub &sourceHub) : hub(sourceHub),filter("all") {
     toastTimer.setSingleShot(true);
     connect(&toastTimer,&QTimer::timeout,toast,&QWidget::hide);
     connect(&hub,&Hub::changed,this,&Panel::updatePanel);
-    connect(&hub,&Hub::activated,this,&Panel::restore);
+    connect(&hub,&Hub::activated,this,[this](const QString &page){
+        showPage(page);
+        restore();
+    });
     connect(&hub,&Hub::notification,this,&Panel::showMessage);
     initTray();
     updatePanel();
@@ -536,7 +598,20 @@ Panel::Panel(Hub &sourceHub) : hub(sourceHub),filter("all") {
 
 Panel::~Panel() { tray.hide(); }
 
+void Panel::showPage(const QString &name) {
+    if (name=="settings") pages->setCurrentWidget(limitsPage);
+    else if (name=="history") pages->setCurrentWidget(historyPage);
+    else if (name=="usage") pages->setCurrentWidget(usagePage);
+    else return;
+    if (name!="settings") archive->refresh();
+    updatePanel();
+}
+
 void Panel::updatePanel() {
+    const bool editing = pages->currentIndex()!=0;
+    configNav->display(pages->currentWidget()==limitsPage,limitsPage->dirty() ? "•" : "");
+    historyNav->display(pages->currentWidget()==historyPage,QString::number(archive->tasks().size()));
+    usageNav->display(pages->currentWidget()==usagePage,"");
     const auto &live = hub.instances();
     if (!live.contains(source)) source.clear();
     auto list = hub.tasks(source);
@@ -558,27 +633,30 @@ void Panel::updatePanel() {
             limit+=info.limit;
         }
         if(!sources.contains(info.id)) {
-            auto *nav = new Navigation("PID "+QString::number(info.pid),"dot",true);
+            auto *nav = new Navigation({},"dot",true);
             nav->setObjectName("source-"+QString::number(info.pid));
             sources.insert(info.id,nav);
             sourceList->addWidget(nav);
             connect(nav,&QAbstractButton::clicked,this,[this,id=info.id]{
                 source = id;
+                pages->setCurrentIndex(0);
                 updatePanel();
             });
         }
         auto *nav=sources[info.id];
+        const auto label=clientLabel(info.clientName)+"\nPID "+QString::number(info.pid);
+        if (nav->text()!=label) nav->setText(label);
         const QString glyph=info.cooldown ? "cooldown" : "dot";
         if (nav->glyph!=glyph) { nav->glyph=glyph; nav->update(); }
-        nav->display(source==info.id,QString("%1/%2").arg(info.busy).arg(info.capacity));
-        nav->setToolTip(QString("并发占用 %1/%2，近一小时启动 %3/%4").arg(info.busy).arg(info.capacity)
+        nav->display(!editing && source==info.id,QString("%1/%2").arg(info.busy).arg(info.capacity));
+        nav->setToolTip(clientLabel(info.clientName,info.pid)+"\n"+QString("并发占用 %1/%2，近一小时启动 %3/%4").arg(info.busy).arg(info.capacity)
             .arg(info.starts).arg(info.limit) + (info.cooldown ? QString("\n熔断冷却剩余 %1 秒").arg(info.cooldown) : QString()));
     }
     instanceCount->setText(QString::number(live.size()));
-    sources[""]->display(source.isEmpty(),"");
+    sources[""]->display(!editing && source.isEmpty(),"");
     for (const auto &id : states) {
         auto count=id=="all" ? list.size() : std::count_if(list.cbegin(),list.cend(),[&](const Task &t){return t.state==id;});
-        views[id]->display(filter==id,QString::number(count));
+        views[id]->display(!editing && filter==id,QString::number(count));
     }
     workload->set(used,capacity);
     rate->set(starts,limit);
@@ -593,7 +671,7 @@ void Panel::updatePanel() {
     int index = 0;
     for(const auto &t : std::as_const(list)) {
         if (filter != "all" && t.state!=filter) continue;
-        if (!q.isEmpty() && !(t.title+" "+t.cwd+" "+t.session+" "+t.id+" "+QString::number(t.pid)+" "+t.toolName()+
+        if (!q.isEmpty() && !(t.title+" "+t.cwd+" "+t.session+" "+t.id+" "+clientLabel(t.clientName,t.pid)+" "+t.toolName()+
             " "+t.settings.model+" "+t.settings.effort+" "+t.settings.accessText()+" "+t.settings.sandbox)
             .contains(q,Qt::CaseInsensitive)) continue;
         keep.insert(t.id);
@@ -618,25 +696,28 @@ void Panel::updatePanel() {
         bool waiting=live.isEmpty() && list.isEmpty();
         emptyTitle->setText(!q.isEmpty() ? "未找到匹配的任务" : waiting ? "等待 MCP 实例连接" : "暂无"+(filter=="all" ? QString() : captions[filter]+"的")+"任务");
         emptyHint->setText(!q.isEmpty() ? "尝试其他关键词，或清空搜索框。" :
-            waiting ? "在 Antigravity 中启用或重新加载 codex-cli-mcp，面板会自动连接。" :
+            waiting ? "在 MCP 客户端中启用或重新加载 codex-cli-mcp，控制台会自动连接。" :
             filter=="all" ? "从 MCP 客户端发起 Codex 任务后，进度会显示在这里。" : "切换到全部任务，查看其他状态的记录。");
     }
     footer->setText(QString("%1 条任务   ·   %2").arg(index)
-        .arg(source.isEmpty() ? QString("全部实例") : QString("PID %1").arg(live.value(source).pid)));
+        .arg(source.isEmpty() ? QString("全部实例") : clientLabel(live[source].clientName,live[source].pid)));
     bool active=fullUsed>0;
     if (tray.icon().isNull() || tray.property("active").toBool()!=active) {
         tray.setIcon(Art::logo(active)); tray.setProperty("active",active);
     }
-    tray.setToolTip(QString("Codex Monitor\n%1 个任务运行中 · %2 个实例在线").arg(fullUsed).arg(live.size()));
+    tray.setToolTip(QString("Codex CLI MCP Console\n%1 个任务运行中 · %2 个实例在线").arg(fullUsed).arg(live.size()));
 }
 
 void Panel::initTray() {
     auto *menu=new QMenu(this);
-    auto *showAction=menu->addAction(Art::icon("all","#465d71"),"显示监控面板");
+    auto *showAction=menu->addAction(Art::icon("all","#465d71"),"显示控制台");
     showAction->setObjectName("showPanel");
     connect(showAction,&QAction::triggered,this,&Panel::restore);
+    menu->addAction(Art::icon("history","#465d71"),"历史记录",this,[this]{showPage("history"); restore();});
+    menu->addAction(Art::icon("chart","#465d71"),"用量统计",this,[this]{showPage("usage"); restore();});
+    menu->addAction(Art::icon("sliders","#465d71"),"运行配置",this,[this]{showPage("settings"); restore();});
     menu->addSeparator();
-    auto *quit=menu->addAction(Art::icon("exit","#465d71"),"退出监控");
+    auto *quit=menu->addAction(Art::icon("exit","#465d71"),"退出控制台");
     quit->setObjectName("quitMonitor");
     connect(quit,&QAction::triggered,qApp,&QApplication::quit);
     tray.setContextMenu(menu);
@@ -697,7 +778,8 @@ void Panel::confirmCancel(Task task) {
     auto *name=Art::label(task.title,14,"#20384c",QFont::Medium);
     name->setWordWrap(true);
     layout->addWidget(name);
-    auto *body=Art::label(QString("实例 PID %1 · %2\n将终止任务及其子进程，已写入的文件会保留。").arg(task.pid).arg(task.project()),13,"#607385");
+    auto *body=Art::label(clientLabel(task.clientName,task.pid)+"  ·  "+task.project()+
+                        "\n将终止任务及其子进程，已写入的文件会保留。",13,"#607385");
     body->setWordWrap(true);
     layout->addWidget(body);
     layout->addSpacing(6);

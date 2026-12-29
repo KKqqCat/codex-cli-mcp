@@ -6,7 +6,7 @@ import type { Config } from "./config.js";
 const DAY = 86400_000;
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const MARKER = ".codex-cli-mcp";
-const FILES = ["stdout.jsonl", "stderr.log", "last.tmp", "final.txt"];
+const FILES = ["stdout.jsonl", "stderr.log", "last.tmp", "final.txt", "task.json", "task.json.tmp"];
 
 export function createLog(config: Config, id: string) {
   const dir = join(config.logDir, id);
@@ -17,6 +17,14 @@ export function createLog(config: Config, id: string) {
 
 export async function markFinished(dir: string) {
   await writeFile(join(dir, MARKER), "finished\n", { flag: "wx", mode: 0o600 });
+}
+
+// Publish one immutable local preview, before creating the retention marker.
+// Readers never need to open prompt or response files to recover new tasks.
+export async function writeTaskRecord(dir: string, preview: object) {
+  const temp = join(dir, "task.json.tmp");
+  await writeFile(temp, JSON.stringify({ version: 1, pid: process.pid, ...preview }), { flag: "wx", mode: 0o600 });
+  await rename(temp, join(dir, "task.json"));
 }
 
 export async function readFinal(dir: string, limit: number): Promise<string> {

@@ -1,7 +1,11 @@
 import { realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { clientNameOverride } from "./clientName.js";
 import { TaskError } from "./errors.js";
+
+export const MAX_LIMIT = 2_000_000;
+export const MAX_OUTPUT_CHARS = 1_000_000;
 
 export function directory(path: string): string {
   try {
@@ -25,7 +29,7 @@ export function checkCwd(path: string, roots: string[]): string {
 }
 
 export function configFrom(env: NodeJS.ProcessEnv) {
-  function integer(name: string, fallback: number, { min = 1, max = 2_000_000 } = {}): number {
+  function integer(name: string, fallback: number, { min = 1, max = MAX_LIMIT } = {}): number {
     const value = env[name]?.trim();
     if (!value) return fallback;
     if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) {
@@ -41,9 +45,10 @@ export function configFrom(env: NodeJS.ProcessEnv) {
   }) : [];
   return {
     allowedRoots,
+    clientName: clientNameOverride(env.CODEX_MCP_CLIENT_NAME),
     logDir: resolve(env.CODEX_LOG_DIR?.trim() || join(tmpdir(), "codex-cli-mcp-logs")),
     retentionDays: integer("CODEX_LOG_RETENTION_DAYS", 7, { max: 3650 }),
-    maxChars: integer("CODEX_MAX_OUTPUT_CHARS", 12000, { max: 1_000_000 }),
+    maxChars: integer("CODEX_MAX_OUTPUT_CHARS", 12000, { max: MAX_OUTPUT_CHARS }),
     maxConcurrency: integer("CODEX_MAX_CONCURRENCY", 3),
     maxStarts: integer("CODEX_MAX_STARTS_PER_HOUR", 60),
     threshold: integer("CODEX_CIRCUIT_BREAKER_THRESHOLD", 5),

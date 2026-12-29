@@ -2,6 +2,28 @@
 #include <windows.h>
 #include <algorithm>
 
+// A persisted path must not redirect local readers to a share, link or junction.
+bool isLocalPath(const QString &absolutePath) {
+    const QString path=QDir::fromNativeSeparators(absolutePath);
+    if (path.size()<3 || !path.front().isLetter() || path.mid(1,2)!=":/" ||
+        path.indexOf(':',2)>=0 || path.contains(QChar::Null)) return false;
+    auto native=QDir::toNativeSeparators(path.left(3));
+    const auto drive=GetDriveTypeW(reinterpret_cast<LPCWSTR>(native.utf16()));
+    if (drive!=DRIVE_FIXED && drive!=DRIVE_REMOVABLE && drive!=DRIVE_RAMDISK) return false;
+    const auto parts=path.mid(3).split('/',Qt::SkipEmptyParts);
+    for (const auto &part:parts) {
+        if (part.endsWith('.') || part.endsWith(' ')) return false;
+        native+=part;
+        const auto attrs=GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
+        if (attrs==INVALID_FILE_ATTRIBUTES) {
+            const auto err=GetLastError();
+            if (err!=ERROR_FILE_NOT_FOUND && err!=ERROR_PATH_NOT_FOUND) return false;
+        } else if (attrs & (FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_OFFLINE)) return false;
+        native+='\\';
+    }
+    return true;
+}
+
 static bool validId(const QString &id) {
     static const QRegularExpression uuid("^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
                                          QRegularExpression::CaseInsensitiveOption);
@@ -14,10 +36,12 @@ QUrl Task::sessionUrl() const {
     return QUrl("codex://threads/" + session);
 }
 QString Task::project() const {
+    if (cwd.isEmpty()) return "未记录项目";
     const QString name = QDir(cwd).dirName();
     return name.isEmpty() ? cwd : name;
 }
 QString Task::duration() const {
+    if (elapsed<0) return "—";
     if (elapsed<1000 && state!="running") return "< 1 秒";
     const auto seconds = qMax<qint64>(elapsed, 0) / 1000;
     return QString("%1:%2:%3").arg(seconds/3600, 2, 10, QChar('0'))
@@ -27,7 +51,7 @@ QString Task::toolName() const {
     if (tool == "codex_resume") return "续接";
     if (tool == "codex_fork") return "分叉";
     if (tool == "codex_review") return "审查";
-    return "执行";
+    return tool=="codex_exec" ? "执行" : "未记录";
 }
 
 Hub::Hub(const QString &dir) : directory(dir), lock(dir + "/monitor.lock") {
@@ -56,7 +80,7 @@ Hub::~Hub() {
     }
 }
 
-Hub::Result Hub::start() {
+Hub::Result Hub::start(const QString &page) {
     if (!QDir().mkpath(directory)) {
         error = "无法创建本地通信目录\n" + directory;
         return Failed;
@@ -70,7 +94,8 @@ Hub::Result Hub::start() {
                 QLocalSocket other;
                 other.connectToServer(name);
                 if (other.waitForConnected(1200)) {
-                    other.write("{\"type\":\"activate\"}\n");
+                    const QJsonObject request{{"type","activate"},{"page",page},{"settings",page=="settings"}};
+                    other.write(QJsonDocument(request).toJson(QJsonDocument::Compact)+'\n');
                     other.flush();
                     if (other.bytesToWrite()) other.waitForBytesWritten(800);
                     other.disconnectFromServer();
@@ -78,7 +103,7 @@ Hub::Result Hub::start() {
                 }
             }
         }
-        error = "监控面板已启动或通信目录不可用。请查看系统托盘。";
+        error = "控制台已启动或通信目录不可用。请查看系统托盘。";
         return Failed;
     }
     server.setSocketOptions(QLocalServer::UserAccessOption);
@@ -126,7 +151,10 @@ void Hub::receive(QLocalSocket *socket) {
 
 void Hub::consume(QLocalSocket *socket, const QJsonObject &msg) {
     const auto type = msg["type"].toString();
-    if (type == "activate") { emit activated(); return; }
+    if (type == "activate") {
+        emit activated(msg["settings"].toBool() ? QString("settings") : msg["page"].toString());
+        return;
+    }
     const auto id = msg["instance"].toString();
     if (!validId(id)) return;
     const auto existing = socket->property("instance").toString();
@@ -148,10 +176,14 @@ void Hub::consume(QLocalSocket *socket, const QJsonObject &msg) {
     Instance info;
     info.id = id;
     info.pid = pid;
+    info.clientName = cleanClientName(msg["client_name"].toString());
+    if (info.clientName.isEmpty())
+        info.clientName = existing.isEmpty() ? parentClient(pid) : live.value(id).clientName;
     info.socket = socket;
     info.heartbeat.start();
     info.capacity = msg["max_concurrency"].toInt();
-    info.busy = info.capacity - msg["available_slots"].toInt();
+    info.busy = msg["active_count"].toInt(info.capacity - msg["available_slots"].toInt());
+    info.limits = msg["limits"].toObject();
     info.starts = msg["starts_last_hour"].toInt();
     info.limit = msg["max_starts_per_hour"].toInt();
     info.cooldown = msg["cooldown_seconds"].toInt();
@@ -166,6 +198,8 @@ void Hub::consume(QLocalSocket *socket, const QJsonObject &msg) {
         if (!validId(t.id)) continue;
         t.instance = id;
         t.pid = pid;
+        t.clientName = cleanClientName(obj["client_name"].toString());
+        if (t.clientName.isEmpty()) t.clientName = info.clientName;
         t.title = obj["title"].toString().left(120);
         t.tool = obj["tool"].toString();
         t.state = obj["status"].toString();

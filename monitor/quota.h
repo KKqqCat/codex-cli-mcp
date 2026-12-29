@@ -18,6 +18,15 @@ struct QuotaSnapshot {
     QString planLabel() const;
 };
 
+// Shared by the live header and historical chart. Never follow junctions or
+// links into another tree while looking for the local Codex recordings.
+namespace QuotaData {
+QuotaSnapshot parseSnapshot(const QByteArray &line);
+bool localDirectory(const QString &path);
+bool regularFile(const QString &path,bool allowMissing=false);
+QList<QFileInfo> rollouts(const QString &home,int limit,qint64 modifiedSince=0);
+}
+
 // Only numeric windows, timestamps and the plan identifier survive a scan.
 class LocalQuota {
 public:

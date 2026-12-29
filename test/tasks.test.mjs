@@ -69,6 +69,36 @@ test("monitor preview is bounded and excludes the prompt body, results and raw e
   assert.equal(manager.monitorSnapshot().tasks[1].title, "a".repeat(119));
 });
 
+test("completed, failed and cancelled tasks publish only their final local monitor previews", async t => {
+  const { exec, manager, call } = setup(t);
+  const completed = await exec("history preview\nPRIVATE_BODY", { ephemeral: true });
+  const failed = await exec("turn.failed");
+  const running = await exec("slow", { wait_seconds: 0 });
+  assert.equal(running.status, "running");
+  assert.ok(!existsSync(join(running.log_path, "task.json")));
+  const cancelled = await call("codex_task_cancel", { task_id: running.task_id });
+  assert.deepEqual([completed.status, failed.status, cancelled.status], ["completed", "failed", "cancelled"]);
+  for (const task of [completed, failed, cancelled]) {
+    const preview = manager.monitorSnapshot().tasks.find(v => v.task_id === task.task_id);
+    const data = readFileSync(join(task.log_path, "task.json"), "utf8");
+    assert.doesNotMatch(data, /PRIVATE_BODY|SECRET_INTERMEDIATE|final_message|stderr_tail|Mock turn failed/);
+    assert.deepEqual(JSON.parse(data), JSON.parse(JSON.stringify({ version: 1, pid: process.pid, ...preview })));
+    assert.ok(!existsSync(join(task.log_path, "task.json.tmp")));
+    assert.ok(existsSync(join(task.log_path, ".codex-cli-mcp")));
+  }
+});
+
+test("a failed preview write leaves the task result and retention marker intact", async t => {
+  const { exec, call } = setup(t);
+  const task = await exec("slow", { wait_seconds: 0 });
+  writeFileSync(join(task.log_path, "task.json.tmp"), "occupied");
+  const done = await call("codex_task_status", { task_id: task.task_id, wait_seconds: 5 });
+  assert.equal(done.status, "completed");
+  assert.equal(done.final_message, "slow");
+  assert.ok(!existsSync(join(task.log_path, "task.json")));
+  assert.ok(existsSync(join(task.log_path, ".codex-cli-mcp")));
+});
+
 test("zero timeout lets a task outlive its short wait and retain its slot until completion", async t => {
   const { exec, call } = setup(t, { maxConcurrency: 1, timeout: 0 });
   const first = await exec("slow", { wait_seconds: 0.03 });
@@ -119,6 +149,50 @@ test("cancel and shutdown kill the entire mock process tree and release locks", 
     await expectGone(pids);
     assert.equal((await call("codex_task_status")).available_slots, 3);
     if (mode === "shutdown") assert.equal((await exec("nope")).error.code, "SHUTTING_DOWN");
+  }
+});
+
+test("SDK handshake attributes running and saved tasks per server, without changing MCP tool results", async t => {
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  for (const [info, override, expected, omitNotification] of [
+    [{ name: "antigravity" }, "", "Antigravity"],
+    [{ name: "mcp-client", title: "Claude Code" }, "", "Claude Code"],
+    [{ name: "gemini-cli" }, "", "Gemini CLI", true],
+    [{ name: "Cursor" }, "测试代理", "测试代理"],
+    [{ name: "node --token SECRET_INPUT" }, "", ""],
+  ]) {
+    const { cwd, manager } = setup(t, { clientName: override });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    if (omitNotification) {
+      const send = a.send.bind(a);
+      a.send = async msg => { if (msg.method !== "notifications/initialized") await send(msg); };
+    }
+    const client = new Client({ ...info, version: "1" });
+    const server = makeServer(manager);
+    await server.connect(b);
+    assert.equal(manager.monitorSnapshot().client_name, override);
+    await client.connect(a);
+    t.after(() => client.close());
+    assert.equal(client.getServerVersion().version, version);
+    assert.equal(manager.monitorSnapshot().client_name, omitNotification ? override : expected);
+    const call = async (name, args) => {
+      const response = await client.callTool({ name, arguments: args });
+      assert.doesNotMatch(JSON.stringify(response), /client_name|SECRET_INPUT/);
+      return response.structuredContent;
+    };
+    const running = await call("codex_exec", { cwd, prompt: "slow", wait_seconds: 0 });
+    assert.equal(running.status, "running");
+    assert.equal(manager.monitorSnapshot().client_name, expected);
+    assert.equal(manager.monitorSnapshot().tasks[0].client_name, expected);
+    await call("codex_task_status", {});
+    const done = await call("codex_task_cancel", { task_id: running.task_id });
+    assert.equal(done.status, "cancelled");
+    const data = readFileSync(join(done.log_path, "task.json"), "utf8");
+    assert.doesNotMatch(data, /SECRET_INPUT/);
+    assert.equal(JSON.parse(data).client_name, expected);
+    assert.equal(JSON.parse(data).pid, process.pid);
+    manager.setClientInfo({ name: "Cline" });
+    assert.equal(manager.monitorSnapshot().tasks[0].client_name, expected);
   }
 });
 

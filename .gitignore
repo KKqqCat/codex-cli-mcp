@@ -5,6 +5,7 @@ dist/
 .env
 monitor/build/
 monitor/release/
+monitor/console/
 .env.*
 !.env.example
 monitor/settings-preview.png

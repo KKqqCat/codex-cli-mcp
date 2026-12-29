@@ -4,9 +4,12 @@ import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import type { TaskManager } from "./taskManager.js";
 
-// Qt owns the pipe. A server without a panel has no listening socket or state file.
-export function connectMonitor(tasks: TaskManager, dir = process.env.CODEX_MONITOR_DIR ||
-  (process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "CodexCliMcp"))) {
+export function monitorDirectory(env = process.env) {
+  return env.CODEX_MONITOR_DIR || (env.LOCALAPPDATA && join(env.LOCALAPPDATA, "CodexCliMcp"));
+}
+
+// Qt owns the pipe. The server reads shared settings even when no panel is running.
+export function connectMonitor(tasks: TaskManager, dir = monitorDirectory()) {
   if (process.platform !== "win32" || !dir) return;
   const instance = randomUUID();
   const endpoint = join(dir, "monitor.pipe");

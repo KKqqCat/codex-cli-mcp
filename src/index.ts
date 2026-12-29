@@ -2,7 +2,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { detectCapabilities } from "./capabilities.js";
 import { configFrom } from "./config.js";
 import { pruneLogs } from "./logs.js";
-import { connectMonitor } from "./monitor.js";
+import { connectMonitor, monitorDirectory } from "./monitor.js";
 import { resolveCodex } from "./program.js";
 import { TaskManager } from "./taskManager.js";
 import { makeServer } from "./tools.js";
@@ -12,10 +12,11 @@ async function main() {
   const config = configFrom(process.env);
   const program = resolveCodex();
   const probes = new AbortController();
+  const directory = monitorDirectory();
   // Start the MCP handshake immediately. All jobs share the same bounded probe.
-  const tasks = new TaskManager(config, program, detectCapabilities(program, probes.signal));
+  const tasks = new TaskManager(config, program, detectCapabilities(program, probes.signal), directory);
   const server = makeServer(tasks);
-  const monitor = connectMonitor(tasks);
+  const monitor = connectMonitor(tasks, directory);
   const cleanup = () => void pruneLogs(config).catch(err => console.error("Log cleanup failed", err));
   const sweep = setInterval(cleanup, 24 * 3600_000).unref();
   cleanup();

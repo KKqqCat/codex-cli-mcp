@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, delimiter } from "node:path";
+import { detectClientName } from "../dist/clientName.js";
 import { checkCwd, configFrom } from "../dist/config.js";
 import { cliFailure } from "../dist/codexRunner.js";
 import { clip, EventParser } from "../dist/eventParser.js";
@@ -19,6 +20,33 @@ const basic = { cwd, prompt: "中文 & long" };
 const validate = (name, args) => parseRequest("codex_" + name, args);
 const build = (name, args) => buildArgs(validate(name, args), output);
 const code = expected => err => err.detail?.code === expected;
+
+test("client attribution matches exact aliases, never raw SDK names or arbitrary fragments", () => {
+  for (const [name, label] of [
+    ["Google-Antigravity", "Antigravity"], ["claude-code", "Claude Code"], ["ClaudeDesktop", "Claude Desktop"],
+    ["gemini_cli_mcp_client", "Gemini CLI"], ["cursor-vscode", "Cursor"], ["Visual Studio Code", "VS Code"],
+    ["cline", "Cline"], ["Roo-Code", "Roo Code"], ["windsurf", "Windsurf"],
+    ["github-copilot-chat", "GitHub Copilot"], ["mcp-inspector", "MCP Inspector"],
+  ]) assert.equal(detectClientName({ name }), label);
+  assert.equal(detectClientName({ name: "Cursor", title: "VSCode" }), "Cursor");
+  assert.equal(detectClientName({ name: "mcp-client", title: "Gemini CLI" }), "Gemini CLI");
+  assert.equal(detectClientName(), "");
+  for (const name of ["claude", "mcp-client", "TypeScript SDK", "Google", "some-cline-plugin", "cursor --token sk-abc",
+    "C:\\apps\\Claude Code", "<img src=x>", '{"name":"Cursor"}', "Unknown App", "A".repeat(5000)]) {
+    assert.equal(detectClientName({ name, title: name }), "");
+  }
+});
+
+test("local client overrides accept bounded labels and discard unsafe metadata", () => {
+  const label = CODEX_MCP_CLIENT_NAME => configFrom({ CODEX_MCP_CLIENT_NAME }).clientName;
+  assert.equal(label("  代理 A-1.2  "), "代理 A-1.2");
+  assert.equal(label("claude_code"), "Claude Code");
+  for (const value of [undefined, "", "0x100", "x".repeat(33), "a\u202eb", "a\nb", "<b>IDE</b>", "C:\\apps",
+    "../test", "abc --token", "abc 123=secret", '{"name":"x"}', "sk-SECRET", "ghp_abc", "Bearer TOKEN",
+    "proxy-sk-abc", "api-key abc", "全部来源", " 未知来源 "]) {
+    assert.equal(label(value), "");
+  }
+});
 
 test("exec defaults and safe stdin, workspace, model, effort and switch arguments", () => {
   assert.deepEqual(build("exec", basic), ["exec", "--json", "-o", output, "-s", "workspace-write", "-"]);
@@ -197,6 +225,8 @@ test("log retention respects markers, active tasks and unrelated contents", asyn
   await markFinished(old);
   await markFinished(other);
   writeFileSync(join(old, "stdout.jsonl"), "x");
+  writeFileSync(join(old, "task.json"), "{}");
+  writeFileSync(join(old, "task.json.tmp"), "partial");
   writeFileSync(join(active, "stderr.log"), "x");
   writeFileSync(join(other, "unrelated"), "x");
   await pruneLogs(cfg);

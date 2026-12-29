@@ -35,14 +35,18 @@ private:
     }
 };
 
-QuotaSnapshot parseSnapshot(const QByteArray &line) {
+}
+
+QuotaSnapshot QuotaData::parseSnapshot(const QByteArray &line) {
     const auto obj=QJsonDocument::fromJson(line).object();
     const auto payload=obj["payload"].toObject();
     if (obj["type"]!="event_msg" || payload["type"]!="token_count") return {};
     const auto limits=payload["rate_limits"].toObject();
     if (limits.isEmpty()) return {};
     // Feature-specific buckets (e.g. review) must never replace the general allowance.
-    const auto id=limits["limit_id"].toString();
+    const auto key=limits.value("limit_id");
+    if (!key.isUndefined() && !key.isNull() && !key.isString()) return {};
+    const auto id=key.toString();
     if (!id.isEmpty() && id!="codex") return {};
     const auto dt=QDateTime::fromString(obj["timestamp"].toString(),Qt::ISODateWithMs);
     if (!dt.isValid() || dt.toMSecsSinceEpoch()>QDateTime::currentMSecsSinceEpoch()+60000) return {};
@@ -55,7 +59,8 @@ QuotaSnapshot parseSnapshot(const QByteArray &line) {
         const auto w=limits[key].toObject();
         const int minutes=w["window_minutes"].toInt();
         const double used=w["used_percent"].toDouble(-1);
-        const auto reset=w["resets_at"].toInteger();
+        const auto expiry=w.value("resets_at");
+        const auto reset=expiry.isUndefined() || expiry.isNull() ? 0 : expiry.toInteger(-1);
         if (minutes<=0 || used<0 || used>100 || reset<0 || reset>253402300799LL) continue;
         if (!s.windows.isEmpty() && s.windows.first().minutes==minutes) continue;
         s.windows.append({minutes,used,reset});
@@ -65,6 +70,7 @@ QuotaSnapshot parseSnapshot(const QByteArray &line) {
     return s;
 }
 
+namespace {
 QuotaSnapshot readTail(const QString &path, qint64 size) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) return {};
@@ -88,7 +94,7 @@ QuotaSnapshot readTail(const QString &path, qint64 size) {
             if (len>0 && len<block) {
                 const auto view=QByteArrayView(data).sliced(start,len);
                 if (view.first(qMin<qsizetype>(256,len)).contains("\"token_count\"")) {
-                    auto candidate=parseSnapshot(view.toByteArray());
+                    auto candidate=QuotaData::parseSnapshot(view.toByteArray());
                     if (candidate.time>best.time) best=candidate;
                 }
             }
@@ -100,33 +106,82 @@ QuotaSnapshot readTail(const QString &path, qint64 size) {
     return {};
 }
 
-bool localDirectory(const QString &path) {
+// Check each component before descending. In particular, do not hydrate
+// online-only placeholders or traverse a junction to a network location.
+DWORD localAttributes(const QString &path) {
     const auto native=QDir::toNativeSeparators(path);
-    if (native.size()<3 || !native[0].isLetter() || native.mid(1,2)!=":\\") return false;
-    const auto root=native.left(3);
-    const auto drive=GetDriveTypeW(reinterpret_cast<LPCWSTR>(root.utf16()));
-    return drive==DRIVE_FIXED || drive==DRIVE_REMOVABLE || drive==DRIVE_RAMDISK;
+    const auto attrs=GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
+    return (attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE)) ? 0 : attrs;
 }
 }
 
-QuotaSnapshot LocalQuota::scan(const QString &home) {
-    if (!localDirectory(home)) return {};
-    const QString root=QDir(home).filePath("sessions");
-    if (QFileInfo(root).isJunction() || QFileInfo(root).isSymLink()) return {};
-    // A resumed session can be appended under its original creation date.
-    QList<QFileInfo> candidates;
-    QDirIterator it(root,{"rollout-*.jsonl"},QDir::Files|QDir::NoSymLinks,QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        const auto info=it.nextFileInfo();
-        if (info.size()>0) candidates.push_back(info);
+bool QuotaData::localDirectory(const QString &path) {
+    const auto clean=QDir::cleanPath(QDir::fromNativeSeparators(path));
+    if (clean.size()<3 || !clean[0].isLetter() || clean.mid(1,2)!=":/") return false;
+    const auto root=QDir::toNativeSeparators(clean.left(3));
+    const auto drive=GetDriveTypeW(reinterpret_cast<LPCWSTR>(root.utf16()));
+    if (drive!=DRIVE_FIXED && drive!=DRIVE_REMOVABLE && drive!=DRIVE_RAMDISK) return false;
+    QString component=clean.left(2);
+    for (const auto &part:clean.mid(3).split('/',Qt::SkipEmptyParts)) {
+        component+="/"+part;
+        if (!(localAttributes(component)&FILE_ATTRIBUTE_DIRECTORY)) return false;
     }
-    const auto n=qMin<qsizetype>(48,candidates.size());
-    std::partial_sort(candidates.begin(),candidates.begin()+n,candidates.end(),
-        [](const QFileInfo &a,const QFileInfo &b){return a.lastModified()>b.lastModified();});
+    return true;
+}
+
+bool QuotaData::regularFile(const QString &path,bool allowMissing) {
+    const auto native=QDir::toNativeSeparators(path);
+    const auto attrs=GetFileAttributesW(reinterpret_cast<LPCWSTR>(native.utf16()));
+    if (attrs==INVALID_FILE_ATTRIBUTES) return allowMissing && GetLastError()==ERROR_FILE_NOT_FOUND;
+    return !(attrs&(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE));
+}
+
+QList<QFileInfo> QuotaData::rollouts(const QString &home,int limit,qint64 modifiedSince) {
+    if (home.isEmpty() || limit<=0) return {};
+    const auto root=QDir::cleanPath(QDir::fromNativeSeparators(home)+"/sessions");
+    if (!localDirectory(root)) return {};
+    // A resumed session can be appended under its original creation date.
+    const auto newest=[](const QFileInfo &a,const QFileInfo &b){
+        if (a.lastModified()!=b.lastModified()) return a.lastModified()>b.lastModified();
+        return a.filePath()<b.filePath();
+    };
+    QList<QFileInfo> candidates;
+    QStringList paths{root};
+    int entries=100000, directories=4096;
+    while (!paths.isEmpty() && entries>0 && directories-- > 0) {
+        QDirIterator it(paths.takeLast(),QDir::AllEntries|QDir::NoDotAndDotDot|QDir::System);
+        QStringList children;
+        while (entries>0 && it.hasNext()) {
+            --entries;
+            const auto path=it.next();
+            const auto attrs=localAttributes(path);
+            if (!attrs) continue;
+            if (attrs&FILE_ATTRIBUTE_DIRECTORY) {
+                if (children.size()<4096) children.append(path);
+                continue;
+            }
+            if (!it.fileName().startsWith("rollout-") || !it.fileName().endsWith(".jsonl")) continue;
+            const auto info=it.fileInfo();
+            if (info.size()<=0 || info.lastModified().toMSecsSinceEpoch()<modifiedSince) continue;
+            candidates.append(info);
+            if (candidates.size()>=2*limit) {
+                std::nth_element(candidates.begin(),candidates.begin()+limit,candidates.end(),newest);
+                candidates.resize(limit);
+            }
+        }
+        children.sort();
+        paths.append(children);
+    }
+    std::sort(candidates.begin(),candidates.end(),newest);
+    if (candidates.size()>limit) candidates.resize(limit);
+    return candidates;
+}
+
+QuotaSnapshot LocalQuota::scan(const QString &home) {
+    const auto candidates=QuotaData::rollouts(home,48);
     QHash<QString,Entry> current;
     QuotaSnapshot best;
-    for (qsizetype i=0;i<n;++i) {
-        const auto &file=candidates.at(i);
+    for (const auto &file:candidates) {
         const auto path=file.filePath();
         auto entry=recent.value(path);
         const auto modified=file.lastModified().toMSecsSinceEpoch();

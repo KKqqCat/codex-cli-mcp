@@ -56,7 +56,7 @@ QWidget *idRow(const QString &label, const QString &value) {
 }
 
 Details::Details(Task task, Hub &hub, QWidget *parent) : QDialog(parent), current(task) {
-    setWindowTitle("任务日志 · Codex Monitor");
+    setWindowTitle("任务日志 · Codex CLI MCP Console");
     setObjectName("details");
     resize(862,qMin(750,screen()->availableGeometry().height()-50));
     setMinimumSize(710,490);
@@ -77,6 +77,8 @@ Details::Details(Task task, Hub &hub, QWidget *parent) : QDialog(parent), curren
     heading->addWidget(stop);
     layout->addLayout(heading);
     stats=Art::label("",13,"#536e84");
+    stats->setObjectName("taskStats");
+    stats->setWordWrap(true);
     layout->addWidget(stats);
     project=Art::label("",12,"#647b90");
     project->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -214,14 +216,15 @@ void Details::updateHeader() {
     origin->setStyleSheet(s.observed ? "color:#087765;background:#e0f6ef;border-radius:6px;padding:5px 8px;"
                                      : "color:#8b641c;background:#fff3d7;border-radius:6px;padding:5px 8px;");
     origin->setToolTip(s.observed ? "来自本轮会话的实际设置" : "仅显示传给 CLI 的参数，实际设置尚未确认");
-    const auto dir=QDir::toNativeSeparators(current.worktree.isEmpty()?current.cwd:current.worktree);
+    const auto dir=QDir::toNativeSeparators(current.worktree.isEmpty()?
+        (current.cwd.isEmpty()?current.project():current.cwd):current.worktree);
     project->setText(project->fontMetrics().elidedText(dir,Qt::ElideMiddle,640));
     project->setToolTip(Qt::convertFromPlainText(dir));
     const QString state = current.state=="completed" ? "已完成" : current.state=="failed" ? "失败"
-        : current.state=="cancelled" ? "已取消" : current.state=="offline" ? "已断开"
+        : current.state=="cancelled" ? "已取消" : current.state=="offline" ? "结果未知"
         : current.stopping ? "取消中" : current.finishing ? "收尾中" : "运行中";
-    stats->setText(QString("%1   ·   PID %2   ·   %3   ·   %4   ·   %5 条命令   ·   %6 个事件")
-        .arg(state+"   ·   "+current.toolName()).arg(current.pid)
+    stats->setText(QString("%1   ·   %2   ·   %3   ·   %4   ·   %5 条命令   ·   %6 个事件")
+        .arg(state+"   ·   "+current.toolName(),clientLabel(current.clientName,current.pid))
         .arg(QDateTime::fromMSecsSinceEpoch(current.started).toString("MM/dd HH:mm:ss"),current.duration())
         .arg(current.commands).arg(current.events)+(current.error.isEmpty()?"":"   ·   "+current.error));
     source->setText(current.session.isEmpty()?"—":current.session+(current.ephemeral?"  (临时)":""));
@@ -234,7 +237,7 @@ void Details::updateHeader() {
 
 bool Details::validDirectory() const {
     const QFileInfo dir(current.log);
-    return current.log.size()>3 && current.log.at(0).isLetter() && current.log.mid(1,2)==":/" &&
+    return isLocalPath(current.log) &&
         dir.isDir() && !dir.isSymLink() && !dir.isJunction() && dir.fileName()==current.id;
 }
 
@@ -249,7 +252,7 @@ void Details::switchTab(int index) {
 void Details::refresh() {
     const QString file=files[tab];
     QFile input(current.log+"/"+file);
-    if(!validDirectory() || QFileInfo(input).isSymLink() || !input.open(QIODevice::ReadOnly)) {
+    if(!validDirectory() || !isLocalPath(input.fileName()) || !input.open(QIODevice::ReadOnly)) {
         hint->setText("暂无可读文件");
         text->setPlainText(tab==1 && current.state=="running" ? "任务结束后会显示最终答复。" :
             tab==1 ? "没有生成最终答复文件，请查看执行动态。" : "正在等待日志，或日志已被清理。");

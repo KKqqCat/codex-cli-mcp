@@ -53,6 +53,7 @@ export async function connect(f, env = {}) {
       ...(!cli.prefix ? { CODEX_BIN: cli.file } : {}),
       ...(process.env.CODEX_BIN ? { CODEX_BIN: process.env.CODEX_BIN } : {}),
       CODEX_LOG_DIR: f.logs,
+      CODEX_MONITOR_DIR: join(f.base, "monitor"),
       CODEX_ALLOWED_ROOTS: f.cwd,
       ...(process.env.CODEX_HOME ? { CODEX_HOME: process.env.CODEX_HOME } : {}),
       ...env,

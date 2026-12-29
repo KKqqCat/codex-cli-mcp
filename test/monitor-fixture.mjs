@@ -69,7 +69,7 @@ async function mockJob() {
 }
 
 async function worker() {
-  const tasks = new TaskManager(configFrom(process.env),{ file:process.execPath,prefix:[self,"--mock",dir] });
+  const tasks = new TaskManager(configFrom(process.env),{ file:process.execPath,prefix:[self,"--mock",dir] },undefined,dir);
   const bridge = connectMonitor(tasks);
   const server = makeServer(tasks);
   process.stdin.once("end",async ()=>{
@@ -80,14 +80,14 @@ async function worker() {
   await server.connect(new StdioServerTransport());
 }
 
-async function connect(project) {
+async function connect(project, name) {
   const cwd = join(dir,project);
   mkdirSync(cwd,{recursive:true});
   const t = new StdioClientTransport({
     command:process.execPath,args:[self,"--worker"],
     env:{ CODEX_MONITOR_DIR:dir,CODEX_LOG_DIR:join(dir,"logs"),CODEX_ALLOWED_ROOTS:cwd },
   });
-  const client = new Client({name:"monitor-test",version:"1"});
+  const client = new Client({name,version:"1"});
   await client.connect(t);
   return {
     cwd, client,
@@ -102,8 +102,8 @@ async function connect(project) {
 async function run() {
   const end = once(process.stdin,"end");
   process.stdin.resume();
-  const a = await connect("codex-cli-mcp");
-  const b = await connect("GodotTCP");
+  const a = await connect("codex-cli-mcp", "antigravity");
+  const b = await connect("GodotTCP", "claude-code");
   try {
     await a.run("为任务调度模块补充回归测试",{session_id:randomUUID()},"codex_resume");
     await b.run("验证移动端输入事件",{ephemeral:true,model:"gpt-6.3-astra",effort:"medium"});

@@ -15,7 +15,9 @@ const descriptions: Record<ToolName, string> = {
 
 export function makeServer(manager: TaskManager) {
   // Use the SDK's protocol handler so invalid arguments also get structured error codes.
-  const server = new Server({ name: "codex-cli-mcp", version: "1.1.0" }, { capabilities: { tools: {} } });
+  const server = new Server({ name: "codex-cli-mcp", version: "1.2.0" }, { capabilities: { tools: {} } });
+  const identify = () => manager.setClientInfo(server.getClientVersion());
+  server.oninitialized = identify;
   const tools: Tool[] = (Object.keys(schemas) as ToolName[]).map(name => {
     const schema = z.toJSONSchema(schemas[name], { io: "input", target: "draft-7" });
     delete schema.$schema;
@@ -23,6 +25,8 @@ export function makeServer(manager: TaskManager) {
   });
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    // Some clients call tools before sending notifications/initialized.
+    identify();
     const result = await manager.call(params.name, params.arguments, signal);
     return {
       content: [{ type: "text" as const, text: JSON.stringify(result) }],
