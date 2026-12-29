@@ -4,7 +4,7 @@
 
 ## 安装与启动
 
-需要 Node.js 24+、npm、Git，以及已在当前用户下完成登录的官方 Codex CLI。本机验证环境为 Windows x64、Node.js 24.21.0、npm 11.19.0、codex-cli 0.180.0。
+需要 Node.js 24+、npm、Git，以及已在当前用户下完成登录的官方 Codex CLI。**无需固定安装 0.180.0**。建议先使用现有的官方稳定版，按[能力检测](#cli-能力检测)结果判断所需功能是否可用。
 
 ### Windows x64 发布包
 
@@ -51,6 +51,22 @@ npm test
 Windows 上按 `CODEX_BIN`、当前用户独立安装的 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`、PATH 中的 `codex.exe`、npm 启动脚本的顺序查找。安装了多个版本时，可用 `CODEX_BIN` 指定所需的 CLI 绝对路径。升级后可用 `--version` 复核。
 
 若指定 `.cmd` 或 `.ps1`，服务只查找相邻的官方 npm 包原生程序或通过当前 Node 运行其 `bin/codex.js`。无法安全解析时启动失败。服务不拼接 shell 命令，不接收客户端传来的任意 CLI 参数。
+
+### CLI 能力检测
+
+从 v1.1.0 起，每个 MCP 进程在启动时并行执行一次 `codex --version`、`codex exec --help` 及 `codex exec resume|fork|review --help` 对应的三条帮助命令。检测只读取本地输出，不提交提示词，不调用模型，也不占用任务名额。MCP 初始化和工具列表无需等待检测。首次执行或查询总览会等待同一批结果，每条探测限时 2.5 秒，之后使用进程内缓存。升级 CLI 或更改 `CODEX_BIN` 后，请重启对应 MCP 服务以重新检测。
+
+调用 `codex_task_status`，参数传 `{}`，即可查看 `cli.version` 和 `cli.commands`。带 `task_id` 的查询仍只返回任务信息。六个工具始终保留。
+
+| 返回字段 | 如何判断 |
+| --- | --- |
+| `cli.version` | 实际启动的 CLI 版本，无法识别时为 `null`。 |
+| `cli.commands.exec.available` | `true` 表示识别到该命令的帮助，`false` 表示明确缺少该命令，`null` 表示暂时无法判断。也可查询 `resume`、`fork`、`review`。 |
+| `cli.commands.exec.options` | 帮助中识别到的相关 CLI 开关。不同子命令单独检测。可用参数仍以各 MCP 工具的输入格式为准。 |
+
+例如，旧版缺少 `--worktree` 时，普通执行仍可用，只有要求工作树的调用返回 `CLI_UNSUPPORTED`。服务会使用等价的长短参数别名，不会静默移除沙箱、临时会话或子代理等设置。明确缺少所需开关时，服务在启动任务前返回错误，不创建任务日志，不计入限流或熔断。
+
+帮助超时、输出格式无法识别或探测意外失败时，服务原样传入请求所需的开关，由 CLI 最终判断。检测无法保证具体模型、推理档位、账号权限或 JSONL 格式兼容。Windows x64 上已核对 `0.180.0` 与 `0.180.0-alpha.5.1` 的命令和开关，未设最低版本号。
 
 ## Codex Monitor 桌面监控
 
@@ -104,7 +120,7 @@ npm run monitor:test
 | `codex_resume` | 在已保存会话中续接。必填 `session_id` 和 `prompt`，可选 `skip_git_repo_check`。 |
 | `codex_fork` | 从已保存会话继承历史并分配新 ID。必填 `session_id` 和 `prompt`，可选 `worktree`、`skip_git_repo_check`。 |
 | `codex_review` | 使用 `codex exec review --json -o`。`prompt`、`uncommitted: true`、`base`、`commit` 最多选一个。省略目标时审查未提交变更。可传 `title`。 |
-| `codex_task_status` | 传 `task_id` 获取单个任务，`wait_seconds` 默认为 0，最长 120 秒。省略 ID 立即列出运行中及最近 50 个已结束任务、空闲槽位、近一小时启动次数和熔断状态。 |
+| `codex_task_status` | 传 `task_id` 获取单个任务，`wait_seconds` 默认为 0，最长 120 秒。省略 ID 列出 CLI 能力、运行中及最近 50 个已结束任务、空闲槽位、近一小时启动次数和熔断状态。 |
 | `codex_task_cancel` | 必填 `task_id`。终止该任务的进程树并等待清理。重复取消已结束任务会得到原结果，不回滚文件。 |
 
 ### 一次只读调用
@@ -173,6 +189,8 @@ MCP 返回 `structuredContent`，同时提供等价的文本 JSON 以兼容纯�
 | `INVALID_ARGUMENT`、`INVALID_CWD`、`CWD_NOT_ALLOWED` | 检查互斥参数、目录及白名单 |
 | `SESSION_NOT_FOUND`、`TASK_NOT_FOUND` | 核对会话持久性、任务所属实例和最近 50 条的保留范围 |
 | `AUTH_REQUIRED`、`UPSTREAM_LIMIT` | 在官方 CLI 检查登录或额度，避免反复提交 |
+| `CLI_UNSUPPORTED` | 查看错误中的版本和缺失项，按需调整可选参数或升级 CLI，随后重启 MCP 服务。不要自动放宽访问权限。 |
+| `CLI_ARGUMENT` | CLI 实际拒绝了所传参数，请检查该子命令支持的参数、取值及组合。 |
 | `TASK_TIMEOUT`、`CLI_FAILED`、`NO_RESULT`、`SPAWN_FAILED`、`LOG_ERROR` | 查看本地日志和已有改动，再决定后续操作 |
 
 ## 运行边界与验证

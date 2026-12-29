@@ -7,7 +7,7 @@ import { TaskError } from "./errors.js";
 import type { EventParser } from "./eventParser.js";
 import { readFinal } from "./logs.js";
 import { cliEnv, type Program } from "./program.js";
-import { buildArgs, type Job } from "./requests.js";
+import type { Job } from "./requests.js";
 
 const win = process.platform === "win32";
 const taskkill = join(process.env.SYSTEMROOT ?? "C:\\Windows", "System32", "taskkill.exe");
@@ -48,6 +48,7 @@ export function cliFailure(stderr: string, eventError: string, code: number | nu
 
 export interface RunContext {
   job: Job;
+  args: string[];
   program: Program;
   log: string;
   parser: EventParser;
@@ -57,7 +58,7 @@ export interface RunContext {
 
 export async function runCodex(context: RunContext) {
   const { job, program, log, signal, parser, maxChars } = context;
-  const args = [...(program.prefix ?? []), ...buildArgs(job, join(log, "last.tmp"))];
+  const args = [...(program.prefix ?? []), ...context.args];
   signal.throwIfAborted();
   const child = spawn(program.file, args, {
     cwd: job.cwd, env: cliEnv(), windowsHide: true, shell: false, detached: !win,

@@ -1,8 +1,8 @@
 #include <windows.h>
 1 ICON "@CMAKE_CURRENT_BINARY_DIR@/monitor.ico"
 1 VERSIONINFO
-FILEVERSION 1,0,0,0
-PRODUCTVERSION 1,0,0,0
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
 FILETYPE VFT_APP
 BEGIN
   BLOCK "StringFileInfo"
@@ -11,7 +11,7 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Codex Monitor"
       VALUE "ProductName", "Codex Monitor"
-      VALUE "FileVersion", "1.0.0"
+      VALUE "FileVersion", "@PROJECT_VERSION@"
       VALUE "OriginalFilename", "CodexMonitor.exe"
     END
   END

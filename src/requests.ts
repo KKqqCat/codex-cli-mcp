@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { selectOption, type CliCapabilities } from "./capabilities.js";
 import { TaskError } from "./errors.js";
 
 const wait = z.number().min(0).max(120);
@@ -50,27 +51,31 @@ export function parseRequest(name: string, args: unknown): Request {
   return { name, ...result.data } as Request;
 }
 
-export function buildArgs(job: Job, output: string): string[] {
+const commands = { codex_exec: "exec", codex_resume: "resume", codex_fork: "fork", codex_review: "review" } as const;
+
+export function buildArgs(job: Job, output: string, cli?: CliCapabilities): string[] {
+  const command = commands[job.name];
+  const flag = selectOption(command, cli);
   const args = ["exec"];
-  if (job.name !== "codex_exec") args.push(job.name.slice("codex_".length));
-  args.push("--json", "-o", output);
-  if (job.model) args.push("--model", job.model);
-  if (job.effort) args.push("--effort", job.effort);
+  if (command !== "exec") args.push(command);
+  args.push(flag("--json"), flag("-o"), output);
+  if (job.model) args.push(flag("--model"), job.model);
+  if (job.effort) args.push(flag("--effort"), job.effort);
   if (job.name === "codex_review") {
-    if (job.title) args.push("--title", job.title);
-    if (job.base) args.push("--base", job.base);
-    else if (job.commit) args.push("--commit", job.commit);
+    if (job.title) args.push(flag("--title"), job.title);
+    if (job.base) args.push(flag("--base"), job.base);
+    else if (job.commit) args.push(flag("--commit"), job.commit);
     else if (job.prompt !== undefined) args.push("-");
-    else args.push("--uncommitted");
+    else args.push(flag("--uncommitted"));
     return args;
   }
   if (job.name === "codex_exec") {
-    args.push("-s", job.sandbox);
-    if (job.ephemeral) args.push("--ephemeral");
-    if (job.subagents !== undefined) args.push(job.subagents ? "--subagents" : "--no-subagents");
+    args.push(flag("-s"), job.sandbox);
+    if (job.ephemeral) args.push(flag("--ephemeral"));
+    if (job.subagents !== undefined) args.push(flag(job.subagents ? "--subagents" : "--no-subagents"));
   }
-  if ("worktree" in job && job.worktree) args.push("--worktree");
-  if (job.skip_git_repo_check) args.push("--skip-git-repo-check");
+  if ("worktree" in job && job.worktree) args.push(flag("--worktree"));
+  if (job.skip_git_repo_check) args.push(flag("--skip-git-repo-check"));
   if ("session_id" in job) args.push(job.session_id);
   args.push("-");
   return args;

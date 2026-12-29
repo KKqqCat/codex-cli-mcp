@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import type { CliCapabilities } from "./capabilities.js";
 import { runCodex } from "./codexRunner.js";
 import { checkCwd, type Config } from "./config.js";
 import { failure, TaskError, type Failure } from "./errors.js";
@@ -7,12 +9,11 @@ import { afterRun, beforeRun, type Metadata } from "./git.js";
 import { Guardrails } from "./guardrails.js";
 import { createLog, markFinished } from "./logs.js";
 import type { Program } from "./program.js";
-import { parseRequest, type Job } from "./requests.js";
+import { buildArgs, parseRequest, type Job } from "./requests.js";
 
 type Status = "running" | "completed" | "failed" | "cancelled";
 
 class Task {
-  readonly id = randomUUID();
   readonly started = performance.now();
   readonly startedAt = Date.now();
   readonly cwd: string;
@@ -35,7 +36,7 @@ class Task {
   stopping?: "timeout" | "cancelled";
   finishing = false;
 
-  constructor(job: Job, config: Config) {
+  constructor(readonly id: string, job: Job, config: Config) {
     this.tool = job.name;
     this.cwd = job.cwd;
     this.ephemeral = job.name === "codex_exec" && job.ephemeral;
@@ -115,7 +116,8 @@ export class TaskManager {
   private readonly history = new Map<string, Task>();
   private closing = false;
 
-  constructor(readonly config: Config, private readonly program: Program) {
+  constructor(readonly config: Config, private readonly program: Program,
+    private readonly capabilities?: CliCapabilities | Promise<CliCapabilities>) {
     this.guard = new Guardrails(config);
   }
 
@@ -132,7 +134,9 @@ export class TaskManager {
       const job = parseRequest(name, args);
       if (job.name === "codex_task_status") {
         if (job.task_id) return await this.lookup(job.task_id).wait(job.wait_seconds, signal);
+        const cli = await this.capabilities;
         return {
+          ...(cli && { cli }),
           ...this.guard.snapshot(),
           tasks: [...this.running.values(), ...[...this.history.values()].reverse()].map(t => t.summary()),
         };
@@ -143,6 +147,8 @@ export class TaskManager {
         await task.done;
         return task.result();
       }
+      const cli = this.capabilities instanceof Promise ? await this.capabilities : this.capabilities;
+      if (signal?.aborted) return { status: "cancelled" };
       if (this.closing) throw new TaskError("SHUTTING_DOWN", "Server is closing");
       job.cwd = checkCwd(job.cwd, this.config.allowedRoots);
       if ("session_id" in job) {
@@ -152,10 +158,13 @@ export class TaskManager {
           }
         }
       }
+      // Validate exactly the arguments we will launch, before allocating any slot or log.
+      const id = randomUUID();
+      const argv = buildArgs(job, join(this.config.logDir, id, "last.tmp"), cli);
       this.guard.enter();
       let task: Task;
       try {
-        task = new Task(job, this.config);
+        task = new Task(id, job, this.config);
       } catch {
         this.guard.leave("failed");
         throw new TaskError("LOG_ERROR", "Cannot create the task log directory");
@@ -165,7 +174,7 @@ export class TaskManager {
       // cancellation signal as soon as ownership passes to the caller.
       const cancel = () => task.stop("cancelled");
       signal?.addEventListener("abort", cancel, { once: true });
-      task.done = this.execute(task, job);
+      task.done = this.execute(task, job, argv);
       try {
         return await task.wait(job.wait_seconds);
       } finally {
@@ -182,7 +191,7 @@ export class TaskManager {
     return task;
   }
 
-  private async execute(task: Task, job: Job) {
+  private async execute(task: Task, job: Job, args: string[]) {
     const { timeout, maxChars } = this.config;
     const timer = timeout > 0 ? setTimeout(() => task.stop("timeout"), timeout * 1000) : undefined;
     let before: Awaited<ReturnType<typeof beforeRun>>;
@@ -190,7 +199,7 @@ export class TaskManager {
     try {
       before = await beforeRun(job);
       const result = await runCodex({
-        job, program: this.program, log: task.log, parser: task.parser,
+        job, args, program: this.program, log: task.log, parser: task.parser,
         signal: task.controller.signal, maxChars,
       });
       task.final = clip(result, maxChars);
