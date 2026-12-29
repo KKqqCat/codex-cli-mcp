@@ -22,8 +22,8 @@ export function makeServer(manager: TaskManager) {
     return { name, description: descriptions[name], inputSchema: schema as Tool["inputSchema"] };
   });
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-    const result = await manager.call(params.name, params.arguments);
+  server.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    const result = await manager.call(params.name, params.arguments, signal);
     return {
       content: [{ type: "text" as const, text: JSON.stringify(result) }],
       structuredContent: result,

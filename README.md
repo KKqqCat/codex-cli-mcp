@@ -6,6 +6,16 @@
 
 需要 Node.js 24+、npm、Git，以及已在当前用户下完成登录的官方 Codex CLI。本机验证环境为 Windows x64、Node.js 24.21.0、npm 11.19.0、codex-cli 0.180.0。
 
+### Windows x64 发布包
+
+1. 在 [GitHub Releases](https://github.com/KKqqCat/codex-cli-mcp/releases/latest) 下载文件名以 `-windows-x64.zip` 结尾的压缩包，完整解压到固定目录。包内已编译 MCP 服务和托盘面板，包含 Node 生产依赖和 Qt 运行库，可跳过源码构建。Node.js、Git、Codex CLI 仍需自行安装。
+2. 按下方[客户端配置](#antigravity-和通用-mcp-client)填写解压目录中 `dist/index.js` 的绝对路径，重载 MCP。仅启动面板不会启动 MCP 服务。
+3. 如需监控，双击 `monitor\CodexMonitor.exe`。请保留旁边的 DLL 和插件目录。若托盘中已运行旧版面板，先右键退出旧版。
+
+可在下载目录运行 `Get-FileHash .\文件名.zip -Algorithm SHA256`，将结果与同一 Release 的 `SHA256SUMS.txt` 比对。GitHub 自动生成的 Source code 压缩包需要按下一节构建。
+
+### 从源码安装 MCP 服务
+
 ```powershell
 git clone https://github.com/KKqqCat/codex-cli-mcp.git
 Set-Location -LiteralPath .\codex-cli-mcp
@@ -44,7 +54,7 @@ Windows 上按 `CODEX_BIN`、当前用户独立安装的 `%LOCALAPPDATA%\Program
 
 ## Codex Monitor 桌面监控
 
-Windows 下先按[构建步骤](#从源码构建监控面板)编译，再双击 `monitor\release\CodexMonitor.exe` 运行。首次升级时，等已有任务完成，再在 Antigravity 中重载一次 `codex-cli-mcp`。原先运行的 Node 进程不会自动载入新代码。无需修改 MCP 配置，面板和 MCP 服务可以按任意顺序启动。
+Windows 发布包中的面板位于 `monitor\CodexMonitor.exe`，自行[从源码构建](#从源码构建监控面板)时位于 `monitor\release\CodexMonitor.exe`。升级前请等已有任务完成。若移动了目录，先更新脚本路径，再在 Antigravity 中重载一次 `codex-cli-mcp`。原先运行的 Node 进程不会自动载入新代码。面板和 MCP 服务可以按任意顺序启动。
 
 ![双实例测试中的监控面板](./monitor/preview.png)
 
@@ -113,6 +123,8 @@ npm run monitor:test
 ```
 
 如果收到 `running`，保留返回的 `task_id`。用 `codex_task_status` 等待，避免重复发起同一任务。客户端单次调用超时应大于请求的 `wait_seconds`。
+
+若客户端在首次调用等待期间发送 MCP 取消通知，服务会停止该任务。需要后台执行时建议使用 `wait_seconds: 0`。拿到任务编号后，取消状态查询只会结束本次等待，停止任务请用 `codex_task_cancel`。
 
 ```json
 { "task_id": "<上一步的 task_id>", "wait_seconds": 30 }

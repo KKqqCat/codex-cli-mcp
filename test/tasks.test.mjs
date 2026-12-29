@@ -122,6 +122,50 @@ test("cancel and shutdown kill the entire mock process tree and release locks", 
   }
 });
 
+test("MCP cancellation during the initial wait stops the task and its descendants", async t => {
+  const { cwd, manager, call } = setup(t);
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const server = makeServer(manager);
+  const client = new Client({ name: "mock", version: "1" });
+  await server.connect(b);
+  await client.connect(a);
+  t.after(() => client.close());
+  const controller = new AbortController();
+  const request = client.callTool({
+    name: "codex_exec", arguments: { cwd, prompt: "hold", wait_seconds: 30 },
+  }, undefined, { signal: controller.signal });
+  const rejected = assert.rejects(request, /cancel initial wait/);
+  const pidFile = join(cwd, "pids.json");
+  const pids = await until(() => existsSync(pidFile) && JSON.parse(readFileSync(pidFile, "utf8")));
+  const { task_id } = (await call("codex_task_status")).tasks[0];
+  controller.abort("cancel initial wait");
+  await rejected;
+  const result = await call("codex_task_status", { task_id, wait_seconds: 5 });
+  assert.equal(result.status, "cancelled");
+  await expectGone(pids);
+  const snapshot = await call("codex_task_status");
+  assert.equal(snapshot.available_slots, 3);
+  assert.equal(snapshot.consecutive_failures, 0);
+});
+
+test("pre-cancel skips admission, cancellation after handoff or during polling leaves the task running", async t => {
+  const { call, cwd, manager } = setup(t);
+  const args = { cwd, prompt: "hold", wait_seconds: 0 };
+  const skipped = await call("codex_exec", args, AbortSignal.abort());
+  assert.equal(skipped.status, "cancelled");
+  assert.equal((await call("codex_task_status")).starts_last_hour, 0);
+
+  const initial = new AbortController();
+  const { task_id } = await call("codex_exec", args, initial.signal);
+  initial.abort();
+  const poll = new AbortController();
+  const waiting = call("codex_task_status", { task_id, wait_seconds: 5 }, poll.signal);
+  poll.abort();
+  assert.equal((await waiting).status, "running");
+  assert.equal(manager.monitorSnapshot().tasks[0].stopping, false);
+  assert.equal((await call("codex_task_cancel", { task_id })).status, "cancelled");
+});
+
 test("absolute timeout kills mock children independently of wait_seconds", async t => {
   const { exec, call, cwd } = setup(t, { timeout: 1 });
   const task = await exec("hold", { wait_seconds: 0 });

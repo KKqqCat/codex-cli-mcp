@@ -58,16 +58,18 @@ class Task {
     this.controller.abort();
   }
 
-  async wait(seconds: number) {
-    if (seconds > 0 && this.status === "running") {
+  async wait(seconds: number, pollSignal?: AbortSignal) {
+    if (seconds > 0 && this.status === "running" && !pollSignal?.aborted) {
       await new Promise<void>(resolve => {
         const wake = () => {
           clearTimeout(timer);
+          pollSignal?.removeEventListener("abort", wake);
           this.waiters.delete(wake);
           resolve();
         };
         const timer = setTimeout(wake, seconds * 1000);
         this.waiters.add(wake);
+        pollSignal?.addEventListener("abort", wake, { once: true });
       });
     }
     return this.result();
@@ -124,11 +126,12 @@ export class TaskManager {
     };
   }
 
-  async call(name: string, args: unknown): Promise<Record<string, unknown>> {
+  async call(name: string, args: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
     try {
+      if (signal?.aborted) return { status: "cancelled" };
       const job = parseRequest(name, args);
       if (job.name === "codex_task_status") {
-        if (job.task_id) return await this.lookup(job.task_id).wait(job.wait_seconds);
+        if (job.task_id) return await this.lookup(job.task_id).wait(job.wait_seconds, signal);
         return {
           ...this.guard.snapshot(),
           tasks: [...this.running.values(), ...[...this.history.values()].reverse()].map(t => t.summary()),
@@ -158,8 +161,16 @@ export class TaskManager {
         throw new TaskError("LOG_ERROR", "Cannot create the task log directory");
       }
       this.running.set(task.id, task);
+      // A cancelled initial RPC never delivers its task_id. Detach its
+      // cancellation signal as soon as ownership passes to the caller.
+      const cancel = () => task.stop("cancelled");
+      signal?.addEventListener("abort", cancel, { once: true });
       task.done = this.execute(task, job);
-      return await task.wait(job.wait_seconds);
+      try {
+        return await task.wait(job.wait_seconds);
+      } finally {
+        signal?.removeEventListener("abort", cancel);
+      }
     } catch (err) {
       return { status: "failed", error: failure(err) };
     }

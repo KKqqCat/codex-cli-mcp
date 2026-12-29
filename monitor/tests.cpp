@@ -194,7 +194,11 @@ private slots:
         Hub hub(dir.path());
         QCOMPARE(hub.start(), Hub::Started);
         QProcess node;
-        node.setProcessEnvironment(envFor(dir));
+        // This handshake never starts a task. It should work on a build host
+        // with Node installed but no Codex account or CLI.
+        auto env = envFor(dir);
+        env.insert("CODEX_BIN", QStandardPaths::findExecutable("node"));
+        node.setProcessEnvironment(env);
         node.setProcessChannelMode(QProcess::ForwardedErrorChannel);
         node.start("node", {"dist/index.js"});
         QVERIFY(node.waitForStarted());
@@ -209,6 +213,41 @@ private slots:
         QTRY_COMPARE(node.state(), QProcess::NotRunning);
         QCOMPARE(node.exitCode(),0);
         QTRY_VERIFY(hub.instances().isEmpty());
+    }
+
+    void disconnectWithFullHistory() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Hub hub(dir.path());
+        QCOMPARE(hub.start(), Hub::Started);
+        QFile address(dir.filePath("monitor.pipe"));
+        QVERIFY(address.open(QIODevice::ReadOnly));
+        QLocalSocket client;
+        client.connectToServer(QString::fromLatin1(address.readAll()));
+        address.close();
+        QTRY_COMPARE(client.state(), QLocalSocket::ConnectedState);
+
+        const auto uuid=[] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+        const QString running=uuid(), oldest=uuid();
+        QJsonArray tasks{QJsonObject{{"task_id",running},{"status","running"},{"finishing",true}}};
+        const QJsonObject stats{{"input_tokens",1},{"cached_input_tokens",0},
+                                {"output_tokens",1},{"reasoning_output_tokens",0}};
+        for (int i=0;i<50;++i)
+            tasks.append(QJsonObject{{"task_id",i ? uuid() : oldest},{"status","completed"},{"stats",stats}});
+        const QJsonObject msg{{"type","snapshot"},{"instance",uuid()},
+                              {"pid",QCoreApplication::applicationPid()},{"tasks",tasks}};
+        const auto line=QJsonDocument(msg).toJson(QJsonDocument::Compact)+'\n';
+        QCOMPARE(client.write(line),line.size());
+        QTRY_COMPARE(hub.tasks().size(),51);
+        QCOMPARE(getTask(hub,running).state,"running");
+
+        client.disconnectFromServer();
+        QTRY_VERIFY(hub.instances().isEmpty());
+        QCOMPARE(hub.tasks().size(),50);
+        const auto offline=getTask(hub,running);
+        QCOMPARE(offline.state,"offline");
+        QVERIFY(!offline.finishing && !offline.canCancel());
+        QVERIFY(getTask(hub,oldest).id.isEmpty());
     }
 
     void multiInstancePanel() {

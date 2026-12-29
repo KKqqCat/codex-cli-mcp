@@ -211,11 +211,17 @@ void Hub::disconnected(QLocalSocket *socket) {
     buffers.remove(socket);
     const QString id = socket->property("instance").toString();
     if (live.contains(id) && live[id].socket == socket) {
-        const auto disconnectedInstance = live.take(id);
-        for (auto task : disconnectedInstance.tasks) {
+        auto tasks = live.take(id).tasks;
+        // Older servers list running tasks first, then completed history oldest
+        // first. Prepend the unconfirmed tasks last so the cap retains them.
+        std::stable_partition(tasks.begin(), tasks.end(), [](const Task &t) { return t.state != "running"; });
+        for (auto &task : tasks) {
             pending.remove(task.id);
-            if (task.state == "running") task.state = "offline";
-            recent.prepend(task);
+            if (task.state == "running") {
+                task.state = "offline";
+                task.stopping = task.finishing = false;
+            }
+            recent.prepend(std::move(task));
         }
         while (recent.size() > 50) recent.removeLast();
         emit changed();
